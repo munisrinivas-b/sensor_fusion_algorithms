@@ -1,0 +1,563 @@
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.patches import Ellipse
+import copy
+from murty import Murty
+import math
+
+np.random.seed(42)
+
+"""
+Q2 – Single Bernoulli prediction/update (coding)
+
+Assume linear Gaussian model:
+
+    State xk∈R4, constant‑velocity, with matrices F,Q.
+
+    Measurement zk∈R2, position‑only, with H,R.
+
+    Detection probability pD, survival probability pS.
+
+    Write a Python function signature for a single Bernoulli predict:
+
+        Inputs: (r,m,P), F,Q,pS.
+
+        Outputs: (r−,m−,P−).
+
+    Write a Python function signature for a single Bernoulli update with one measurement zz:
+
+        Inputs: (r−,m−,P−), H,R,pD,z
+
+        Outputs: updated (r+,m+,P+) and the measurement‑likelihood scalar needed for hypothesis weight.
+
+    Conceptual: explain in words how this Bernoulli update differs from a standard single‑target Kalman update (GM‑PHD‑style) when no measurement is received.
+
+(You do not have to write the full code now; just the formulas and key steps.)
+
+"""
+
+P_D = 0.9 
+P_S = 0.9
+
+
+
+def Gaussian_pdf(x, mu, cov):
+    """
+    Docstring for Gaussian_pdf
+    Compute the value of the Gaussian PDF at value x with mean mu and covariance cov
+    """
+    # print("Inside gaussian pDF")
+    # print(f"X : {x}, \n MU : {mu} \n covar : {cov}")
+    exp_pwr =  -0.5*(np.asarray((x-mu)).T @ np.linalg.inv(cov) @ np.asarray((x-mu)))
+    n = len(x)
+    multiplicant = 1/((np.sqrt(2*np.pi)**n)*np.sqrt(np.linalg.det(cov)))
+    val = multiplicant * np.exp(exp_pwr)
+    return val
+
+class Gaussian:
+    def __init__(self, mu=None, cov=None):
+        self.mu = mu if mu is not None else None
+        self.cov = cov if cov is not None else None
+
+class Bernoulli:
+    """
+    Docstring for Bernoulli
+     Store the existence probability and the gaussian components
+    """
+    _track_id = 0
+    def __init__(self, w = None, r = 0., mu = None, cov = None):
+        
+        Bernoulli._track_id += 1
+        self.id = Bernoulli._track_id
+        # print("new bernoulli created with ID : ", self.id)
+        self.w = w
+        self.r = r      # existence probability
+        self.density = Gaussian(mu,cov)
+        self.p = None   # N(x; mu, cov) ==> evaluated at x
+        self.state = Kalman(dim_x=4, dim_z=2, gaussian=self.density)
+
+    def __repr__(self):
+        return f"ID : {self.id} , w : {self.w}, r : {self.r}, \n state : {self.state.x} \n cov : {self.state.P}"
+
+class GT:
+    def __init__(self, sim_time = 25):
+        self.traj_lst = [] # (num_trajs, simulation_time, 2)
+        self.meas_lst = []
+        self.clut_lst = []
+
+        self.SIM_TIME = sim_time
+        self.P_D = 0.9
+    
+    def return_traj_data(self):
+        return self.traj_lst, self.meas_lst, self.clut_lst
+
+    def generate_traj(self):
+        # intial means
+        sim_targets = [
+            np.asarray([-20, 2.0,  10, 1.0]),   # starts left, goes right+up
+            np.asarray([-20, 2.0,  12, 1.0]),
+            # np.asarray([0, 0.5, -15, 0.0]),     # center, slow right
+            # np.asarray([15, -1.0,   5, 2.0]),   # right, goes left+up fast
+        ]
+        
+        for target in sim_targets:
+            x = target.copy()
+            traj = []
+            for t in range(self.SIM_TIME):
+                # use noise to N(0,Q) for the motion with noise
+                x = (Kalman.F @ x) + np.random.multivariate_normal(mean=np.zeros_like(x), cov=Kalman.Q)
+                traj.append([x[0], x[2]])
+            self.traj_lst.append(traj)
+
+    def generate_measurements(self):
+        gt_traj_arr = np.asarray(self.traj_lst) #(num_trajs, len of each traj, 2)
+        
+        meas_lst = []
+        clutter_lst = []
+        # measurements are in the fashion of (num_meas[3+clutter], 2)
+        for time_step in range(gt_traj_arr.shape[1]):
+            curr_meas = []
+            clutter_meas = []
+            for traj_id in range(gt_traj_arr.shape[0]):
+                if np.random.uniform(low=0, high=1) < self.P_D:
+                    # object detected
+                    xy_coord = gt_traj_arr[traj_id][time_step]
+                    xy_coord_arr = np.asarray(xy_coord)
+                    xy_coord_arr += np.random.multivariate_normal(mean=np.zeros(2), cov=Kalman.R)
+                    curr_meas.append(xy_coord_arr.tolist())
+                
+            # Add clutter
+            # print("num clutter : ", np.random.poisson(10))
+            for clutter_idx in range(np.random.poisson(MBM.lamb_c)):
+                clutter_meas.append([np.random.uniform(MBM.x_min, MBM.x_max), np.random.uniform(MBM.y_min, MBM.y_max)])
+
+            meas_lst.append(curr_meas)
+            clutter_lst.append(clutter_meas)
+
+        self.meas_lst = meas_lst
+        self.clut_lst = clutter_lst
+
+    def plot_gt(self, trajs_arr=None, meas_lst=None, clutter_lst=None):
+        if trajs_arr is None:
+            trajs_arr = self.traj_lst
+        
+        if meas_lst is None:
+            meas_lst = self.meas_lst
+
+        if clutter_lst is None:
+            clutter_lst = self.clut_lst
+            
+        for traj in trajs_arr:
+            traj = np.asarray(traj)
+            plt.plot(traj[:, 0], traj[:, 1], marker='.', ls='--', markersize=10)
+        
+        # each first idx in meas_lst tells us about the timestep - now we have 25 timesteps
+        for meas_idx, meas in enumerate(meas_lst):
+            meas = np.asarray(meas).squeeze()
+            # print(f"{meas_idx} -- ", meas)
+            try:
+                plt.scatter(meas[:, 0], meas[:, 1], marker='*')
+            except:
+                plt.scatter(meas[0], meas[1], marker='*')
+            # if(len(meas) != 0):
+            #     plt.scatter(meas[0], meas[1], marker='*')
+
+        # print(len(clutter_lst), len(clutter_lst[0]))
+        # first dim = time steps : in out case there are a total of 25
+        # second dim = number of clutter meas
+        for clutter in clutter_lst:
+            clutter = np.asarray(clutter)
+            # plt.scatter(clutter[:, 0], clutter[:, 1], marker='+')
+
+        # print(f"Meas list : {len(self.meas_lst), self.meas_lst}")
+        plt.xlabel('X (m)')
+        plt.ylabel('Y (m)')
+        # plt.legend("Ground truth")
+        plt.show()
+
+
+class Kalman:
+    dt = 1.
+    F = np.asarray([
+            [1., dt, 0., 0.],
+            [0., 1., 0., 0.],
+            [0., 0., 1., dt],
+            [0., 0., 0., 1.]
+        ])
+    Q = np.diag([0, 0.05, 0., 0.05])
+    R = np.diag([0.3, 0.3])
+
+    def __init__(self, dim_x = None, dim_z = None, gaussian = Gaussian()):
+        self.dim_x = dim_x if dim_x is not None else None
+        self.dim_z = dim_z if dim_z is not None else None
+        self.gaussian = gaussian # comprises the params required to represent the gaussian distribution
+        self.dt = 1.
+        self.x = gaussian.mu # [ x, x_dot, y, y_dot]
+        self.P = gaussian.cov
+        
+        # can move the below variables to static or class variables to reduce the occupancy of memory
+        self.Q = np.diag([0, 0.05, 0., 0.05])
+        self.R = np.diag([0.3, 0.3])
+        self.H = np.asarray([
+            [1., 0., 0., 0.],
+            [0., 0., 1., 0.],
+        ])
+        self.F = np.asarray([
+            [1., self.dt, 0., 0.],
+            [0., 1., 0., 0.],
+            [0., 0., 1., self.dt],
+            [0., 0., 0., 1.]
+        ])
+
+        self.pred_bool = False
+        self.update_bool = False
+
+    def predict(self):
+        self.x = self.F @ self.x
+        self.P = self.F @ self.P @ self.F.T + self.Q
+        # set the pred_bool to true indicating that the prediction is donb
+        self.pred_bool = True
+        
+class GlobalHypothesis:
+    # general structure H_idx : (a^1, a^2, a^3 ,...., a^nk)
+    def __init__(self, weight=None, bernoullis=None):
+        self.weight = weight if weight is not None else None
+        self.mb_lst = bernoullis if bernoullis is not None else []          # a^i's
+        self.child_hyp_lst = bernoullis if bernoullis is not None else []   # stores the intermediate associations with measurements required to form the global hypothesis/hypotheses;
+                                                                            # has (a^i, miss), (a^i, 1), (a^i, 2),....(q^i, m_kth measurement)
+class MBM:
+    p_S = 0.9
+    p_D = 0.99
+    lamb_c = 10
+    x_min = -50
+    x_max = 50
+    y_min = -50
+    y_max = 50
+    def __init__(self):
+        self.glob_hyp_lst = [] # GlobalHypotheses()
+
+    def init_bernoulli(self, traj_lst):
+        hyp = GlobalHypothesis()
+
+        for traj in traj_lst:
+            # each traj is of shape [25, 2] , num_timesteps, xy_coords
+            x_coord, y_coord = traj[0]
+            ber = Bernoulli(w=1.0, r=1.0, mu = [x_coord, np.random.uniform(0, 5), y_coord, np.random.uniform(0, 5)], cov=np.eye(4)*2)
+            hyp.mb_lst.append(ber)
+        
+        self.glob_hyp_lst.append(hyp)
+        print(f"Initialised {len(self.glob_hyp_lst)} hypotheses with {[[len(hyp.mb_lst)] for hyp in self.glob_hyp_lst]}")
+
+    def predict_mbm(self, p_S = 0.9):
+        # for each of the bernoulli present in the RFS, update
+        # a. weight associated
+        # b. Existence probability
+        # c. proabability value
+
+        print(f"[before prediction] Len of hyp list {len(self.glob_hyp_lst)}")
+        for hyp in self.glob_hyp_lst: # each hyp is of GlobalHypothesis type
+            for ber in hyp.mb_lst:
+                # print("curr ber ID ", ber.id)
+                # no change in the weight
+                ber.w = ber.w
+                # scale the existence probabilty by P_S(x)
+                ber.r *= p_S
+                # forward propagate the state
+                ber.state.predict()
+
+        print(f"[After prediction] Len of hyp list {len(self.glob_hyp_lst)}")
+
+        """TODO : Add poisson birth components"""
+
+    def update_mbm(self, z = None, p_D = 0.9, gating_threshold = 20):
+        
+        # in the update step, we branch into the case of 
+        # a. mis-detection hypothesis
+        # b. update with the current measurement
+        print(f"[Update] Incoming observations : {len(z)}")
+        glob_hyp_lst = []
+
+        for h_idx, hyp in enumerate(self.glob_hyp_lst): # hyp is of type GlobalHypothesis()
+            # for each of the bernoulli in the current hypthesis, 
+            # create a misdetection hyp + m_k measurement updates & add them to the mb_lst
+            print(f"{h_idx} th Global hypothesis has got {len(hyp.mb_lst)} elements")
+            # curr_ber_hyps = GlobalHypothesis()
+
+            misdetection_hyp_ber_lst = []
+            detection_hyp_ber_lst = []
+
+            for ber in hyp.mb_lst:
+                ## for each of the existing bernoulli's form a new misdetection hyp.
+                new_ber = copy.deepcopy(ber)
+                new_ber.w *= (1 - new_ber.r + new_ber.r * (1-p_D))
+                new_ber.r = ( new_ber.r * (1-p_D) ) / (1 - new_ber.r + new_ber.r * (1-p_D))
+                hyp.child_hyp_lst.append(copy.deepcopy(new_ber)) # cannot add directly to the self.mb_lst as it is the current iterating one
+            
+                ## create a detection hypothesis
+                for obs in z:
+                    z_arr = np.asarray(obs)
+                    obs_new_ber = copy.deepcopy(ber)
+                    innov_covar = obs_new_ber.state.H @ obs_new_ber.state.P @ obs_new_ber.state.H.T + obs_new_ber.state.R
+                    S_inv = np.linalg.inv(innov_covar)
+
+                    x_bar = obs_new_ber.state.H @ obs_new_ber.state.x
+
+                    ## check the ellipsiodal gating for the current measurement
+                    # if ((z_arr-x_bar).T @ S_inv @ (z_arr-x_bar) < gating_threshold):
+                        # print("Gating passed for the measuremet\n")
+                        # follow this steps in the same sequence
+                    obs_new_ber.w = (obs_new_ber.w * obs_new_ber.r * p_D * Gaussian_pdf(x=z_arr, mu=x_bar, cov=innov_covar))/(10/2500)
+
+                    obs_new_ber.r = 1. # as this object got detected
+
+                    residue = z_arr - (obs_new_ber.state.H @ obs_new_ber.state.x)
+
+                    # update the state vec
+                    obs_new_ber.state.x = obs_new_ber.state.x + (obs_new_ber.state.P @ obs_new_ber.state.H.T @ S_inv @ residue)
+                    obs_new_ber.state.P = obs_new_ber.state.P - (obs_new_ber.state.P @ obs_new_ber.state.H.T @ S_inv @ obs_new_ber.state.H @ obs_new_ber.state.P)
+                    obs_new_ber.state.update_bool = True
+
+                    hyp.child_hyp_lst.append(obs_new_ber) # store the updated bernoulli
+                
+            # hyp.child_hyp_lst = detection_hyp_ber_lst + misdetection_hyp_ber_lst
+
+                # print(f"[{h_idx}--{ber.id} Update] Number of mis-detection hypotheses formed : {len(misdetection_hyp_ber_lst)}")
+                # print(f"[{h_idx}--{ber.id} Update] Number of detection hypotheses formed : {len(detection_hyp_ber_lst)}")
+            print(f"[{h_idx} Update] Number of child hypotheses formed : {len(hyp.child_hyp_lst)}")
+                
+                # glob_hyp_lst.extend(curr_ber_hyps)
+                # print("Glob hyp lsit size : ", len(glob_hyp_lst))
+            # ber is of type Bernoulli()
+
+        # self.glob_hyp_lst.append(curr_ber_hyps) # this is still a local hypothisis , until murty is run
+        print(f"[Update] Number glob hypotheses: {len(self.glob_hyp_lst)}")
+
+        # Go through previous hypotheses and do cost_matrix + Murty's algo
+
+        # pull out the recent created hypothesis for creating a cost matrix
+        # recent_hyp = len(self.glob_hyp_lst) - 1
+        
+        new_glob_hyp_lst = []
+        # for each hypothesis, using the child hypothesis generted create a cost mat
+        for idx, hyp in enumerate(self.glob_hyp_lst):
+            
+            cost_map = {}
+            predicted_hyp_wt = 1.
+
+            for ber in hyp.mb_lst:
+                predicted_hyp_wt = predicted_hyp_wt*ber.w
+
+            print(f"Hyp--{idx} weight of the hypotheses : {predicted_hyp_wt}")
+            # print(f"child hyp lst id's {[ber.id for ber in hyp.child_hyp_lst]}")
+
+            for ber in hyp.child_hyp_lst:
+                if ber.id not in cost_map:
+                    cost_map[ber.id] = []
+                
+                cost_map[ber.id].append(ber.w)
+
+            cost_mat_arr = np.array(list(cost_map.values()))
+
+            # for key in cost_map:
+            #     print("key : ", key, " , ", len(cost_map[key]))
+            #     cost_map[key] = cost_map[key]/cost_map[key][0]
+            #     # remove the first element as it a normalizing factor, corresponding to the mis-detection
+            #     cost_map[key] = -np.log(cost_map[key][1:])
+            #     print(cost_map[key])
+
+            cost_mat_arr = cost_mat_arr/cost_mat_arr[:, 0].reshape(-1, 1)
+            cost_mat_arr = -np.log(cost_mat_arr[:, 1:])
+            print(cost_mat_arr)
+
+            N_h = 20
+            print(f"New hypothesis to draw : {N_h*predicted_hyp_wt}")
+            print("starting murty\n")
+            
+            mgen = Murty(cost_mat_arr)
+
+            print("Current ber iD's : ", cost_map.keys())
+            num_rows = cost_mat_arr.shape[0]
+            num_cols = cost_mat_arr.shape[1]
+            print("Num tracks, Num measurments : ", num_rows, " , ", num_cols)
+
+            for i in range(math.ceil(N_h*predicted_hyp_wt)):  
+                new_global_hyp = []  # sotre the new hypothesis bers
+                ok, cost, sol = mgen.draw()
+                # print(cost, " , ", sol)
+                # for the child hyp columnn soluton, the actual idx in the chils_gyp_list is added with +1 to 
+                # take care of mis-detection single target hyp i.e, child_hyp_lst = mis_detection_hyp + measuremetn_hyp
+               
+                # sol is np array, you can safely add +1, it will braodcast
+                sol += 1
+                # print(sol)
+
+                # pick the elements from the currnet hyp.child_hyp_lst
+                for idx, sol_idx in enumerate(sol):
+                    corrected_idx = (idx*(num_cols+1)) + sol_idx
+                    # print("corrected idx: ", corrected_idx)
+                    new_global_hyp.append(copy.deepcopy(hyp.child_hyp_lst[corrected_idx]))
+                    
+                # check for the id's in the new_glob_hyp
+                
+                # print(f"new glob hyp ID : {[ber.id for ber in new_global_hyp]}")
+                
+                new_glob_hyp_lst.append(new_global_hyp)
+
+                if not ok:
+                    break
+            
+            print("New global hyp created : ", len(new_glob_hyp_lst))
+            
+            new_glob_hyp_wt_vec = []
+            # print([len(hyp) for hyp in new_glob_hyp_lst])
+            for hyp in new_glob_hyp_lst:
+                wt = 1.
+                for ber in hyp:
+                    wt  *= ber.w
+                # print("hypothesis wt : ", wt)
+                new_glob_hyp_wt_vec.append(wt)
+
+            # print(new_glob_hyp_wt_vec, np.argmax(new_glob_hyp_wt_vec))
+            # filter the hpothesis that has got the highest weightae - MAP
+            MAP_hyp = new_glob_hyp_lst[np.argmax(new_glob_hyp_wt_vec)]
+            MAP_hyp_pruned = []
+            for ber in MAP_hyp:
+                if ber.r > 0.5:
+                    MAP_hyp_pruned.append(ber)
+
+            new_glob_hyp_lst = MAP_hyp_pruned
+        # remove the prev hyp
+        glob_hyp_lst_cpy = copy.deepcopy(self.glob_hyp_lst)
+        self.glob_hyp_lst.clear()
+        # add the newly generated hypothesis
+        print(len(new_glob_hyp_lst), " , " , len(self.glob_hyp_lst))
+        
+        # if all the hypotheses are pruned due to the miss-detection, keep the predicted hypotehsis
+        glob_hyp = GlobalHypothesis()
+
+        if len(new_glob_hyp_lst) == 0:
+            print("Pruned all the elements, hence adding the mis detection hypothesis ones here")
+            for h_idx, hyp in enumerate(glob_hyp_lst_cpy):
+                print("adding\n\n")
+                print(len(hyp.mb_lst))
+                for ber in hyp.mb_lst:
+                    ## for each of the existing bernoulli's form a new misdetection hyp.
+                    new_ber = copy.deepcopy(ber)
+                    new_ber.w *= (1 - new_ber.r + new_ber.r * (1-p_D))
+                    new_ber.r = ( new_ber.r * (1-p_D) ) / (1 - new_ber.r + new_ber.r * (1-p_D))
+                    glob_hyp.mb_lst.append(copy.deepcopy(new_ber))
+        else:
+            for bers_in_hyp in new_glob_hyp_lst:
+                glob_hyp.mb_lst.append(bers_in_hyp)
+
+        self.glob_hyp_lst.append(glob_hyp)
+        
+        """
+        TODO:
+        use the measurement gating
+        find the union of the filtered measuremnets, then build a cost map out of it
+        """
+        # ok = True
+
+        # while ok:
+        #     ok, cost, sol = mgen.draw()
+
+        #     print(ok)
+        #     print(cost)
+        #     print(sol)
+
+    def plot_tracks(self, gt_tracks = None):
+
+        self.fig, self.ax = plt.subplots(figsize=(6,6))
+
+        traj_lst = []
+        meas_lst = []
+        clut_lst = []
+        
+        if gt_tracks is not None:
+            traj_lst = gt_tracks[0]
+            meas_lst = gt_tracks[1]
+            clut_lst = gt_tracks[2]
+
+        for traj in traj_lst:
+            traj = np.asarray(traj)
+            self.ax.plot(traj[:, 0], traj[:, 1], marker='.', ls='--', markersize=10)
+        
+        # each first idx in meas_lst tells us about the timestep - now we have 25 timesteps
+        for meas_idx, meas in enumerate(meas_lst):
+            meas = np.asarray(meas).squeeze()
+            # print(f"{meas_idx} -- ", meas)
+            try:
+                plt.scatter(meas[:, 0], meas[:, 1], marker='*')
+            except:
+                plt.scatter(meas[0], meas[1], marker='*')
+            # if(len(meas) != 0):
+            #     plt.scatter(meas[0], meas[1], marker='*')
+
+        for clutter in clut_lst:
+            clutter = np.asarray(clutter)
+            self.ax.scatter(clutter[:, 0], clutter[:, 1], marker='+')
+
+        # plt.show()
+        x_coords = [ber.state.x[0] for hyp in self.glob_hyp_lst for ber in hyp.mb_lst]
+        y_coords = [ber.state.x[2] for hyp in self.glob_hyp_lst for ber in hyp.mb_lst]
+
+        self.ax.scatter(x_coords, y_coords, marker='*', color='b')
+        for hyp in self.glob_hyp_lst:
+            for ber in hyp.mb_lst:
+                self.ax.add_patch(self.get_confidence_ellipse(mu=ber.state.x, P= ber.state.P[np.ix_([0, 2], [0, 2])]))
+        self.ax.axis('equal')
+        self.ax.grid()
+        # self.ax.set_xlim(-50., 50.)
+        # self.ax.set_ylim(-50., 50.) 
+        plt.show()
+
+    def get_confidence_ellipse(self, mu = None, P = None):
+        # print(f"Mu : {mu},\nCOV : {P}")
+        eig_val, eig_vecs = np.linalg.eigh(P)
+        order = eig_val.argsort()[::-1]
+        eig_val, eig_vecs = eig_val[order], eig_vecs[:, order]
+
+        # Calculate angle of rotation (in degrees)
+        theta = np.degrees(np.arctan2(*eig_vecs[:, 0][::-1]))
+
+        # 3. Create the 3-sigma Ellipse
+        # Width and height are 2 * n_sigma * sqrt(eigenvalue)
+        width, height = 2 * 3 * np.sqrt(eig_val)
+
+        return Ellipse(xy=(mu[0], mu[2]), width=width, height=height, angle=theta,
+                      edgecolor='b', fc='none', lw=1, ls='--')
+
+traj_GT = GT()
+traj_GT.generate_traj()
+traj_GT.generate_measurements()
+# traj_GT.plot_gt()
+traj_lst, meas_lst, clut_lst = traj_GT.return_traj_data()
+
+test = MBM()
+test.init_bernoulli(traj_lst)
+# test.plot_tracks()
+
+print(len(meas_lst), len(clut_lst))
+
+for i, (meas, clut) in enumerate(zip(meas_lst, clut_lst)):
+    test.predict_mbm()
+    # meas and clut is of type list
+    # test.plot_tracks()
+    observations = meas + clut # extend the two lists
+
+    # pass the observations to the update step
+    test.update_mbm(z=observations)
+    test.plot_tracks(gt_tracks=[traj_lst, meas_lst, clut_lst])
+    # exit(0)
+
+"""
+TODO:
+perform the prediction for the single trakc
+perform the update [misdetection hyp, detection hyp, murty's algo, pruning]
+"""
+# test.predict_mbm()
+# test.plot_tracks()
+# test.update_mbm(z=[2., 8.])
+# test.update_mbm(z=[200., 800.])
+# test.plot_tracks()
