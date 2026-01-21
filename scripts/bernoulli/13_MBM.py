@@ -457,7 +457,7 @@ class MBM:
                 MAP_hyp_bers_pruned = []
                 for ber in MAP_hyp:
                     print("[MAP] ber check: ", ber)
-                    if ber.r >= 0.5:
+                    if ber.r >= 0.2:
                         MAP_hyp_bers_pruned.append(ber)
                         # print("Measurment used : ", ber.meas_used )
                         # remove the measrument that has been used to update
@@ -496,6 +496,7 @@ class MBM:
 
         # exit(0)
 
+        meas_glob_hyp = GlobalHypothesis()
         # add the missed measurments as mis-detection bers in the mb_lst
         for meas in incoming_meas.tolist():
             # print("Measrument updated: ", meas)
@@ -503,10 +504,12 @@ class MBM:
             # New birth track - Not as mis-detection hypothsis
             ber = Bernoulli(w=1, r=1.0, mu = [x_coord, np.random.uniform(0, 5), y_coord, np.random.uniform(0, 5)], cov=np.eye(4)*2)
             ber.state.predict()
-            glob_hyp.mb_lst.append(ber)
+            # glob_hyp.mb_lst.append(copy.deepcopy(ber))
+            meas_glob_hyp.mb_lst.append(copy.deepcopy(ber))
         
         # exit(0)
         self.glob_hyp_lst.append(glob_hyp)
+        self.glob_hyp_lst.append(meas_glob_hyp)
 
 
     def plot_tracks(self, gt_tracks = None):
@@ -549,6 +552,7 @@ class MBM:
         for hyp in self.glob_hyp_lst:
             for ber in hyp.mb_lst:
                 self.ax.add_patch(self.get_confidence_ellipse(mu=ber.state.x, P= ber.state.P[np.ix_([0, 2], [0, 2])]))
+                self.ax.annotate(ber.id, (ber.state.x[0], ber.state.x[2]), xytext=(1, 1), textcoords='offset points',ha='left',va='bottom')
         self.ax.axis('equal')
         self.ax.grid()
         # self.ax.set_xlim(-50., 50.)
