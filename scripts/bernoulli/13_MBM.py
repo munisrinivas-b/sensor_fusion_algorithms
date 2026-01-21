@@ -44,10 +44,14 @@ class Bernoulli:
         self.density = Gaussian(mu,cov)
         self.p = None   # N(x; mu, cov) ==> evaluated at x
         self.state = Kalman(dim_x=4, dim_z=2, gaussian=self.density)
+        self.meas_used = None   # if this state is none then that bernoulli corrresponds
+                                # mis-detection hypothesis
+                                # else
+                                # it has been updated by some measuremnet from the incoming ones
 
     def __repr__(self):
-        return f"ID : {self.id} , w : {self.w}, r : {self.r}, \n state : {self.state.x} \n cov : {self.state.P}"
-
+        # return f"ID : {self.id} , w : {self.w}, r : {self.r}, \n state : {self.state.x} \n cov : {self.state.P}"
+        return f"ID : {self.id} , w : {self.w}, r : {self.r} , (x, y) : ({self.state.x[0]} , {self.state.x[2]})\n\n"
 class GT:
     def __init__(self, sim_time = 25):
         self.traj_lst = [] # (num_trajs, simulation_time, 2)
@@ -194,10 +198,22 @@ class GlobalHypothesis:
         self.mb_lst = bernoullis if bernoullis is not None else []          # a^i's
         self.child_hyp_lst = bernoullis if bernoullis is not None else []   # stores the intermediate associations with measurements required to form the global hypothesis/hypotheses;
                                                                             # has (a^i, miss), (a^i, 1), (a^i, 2),....(q^i, m_kth measurement)
+        self.filtered_child_hyp_lst = []  # from the child hypothesis, store the single-target hypothesis after the murty assignment
+                                          # like [  [track1,z1, track2, z2],
+                                          #         [track1,z2, track2, z1],
+                                          #         [track1,z_miss, track2, z1], ...
+                                          #  ]
+
+        self.MAP_hyp = []
+        self.MAP_hyp_bers_pruned = []
+
+    def __repr__(self):
+        # print only the Pruned hypothesis
+        return f"{self.MAP_hyp_bers_pruned}"
 
 class MBM:
     p_S = 0.9
-    p_D = 0.99
+    p_D = 0.9
     lamb_c = 10
     x_min = -50
     x_max = 50
@@ -222,13 +238,13 @@ class MBM:
 
         # for meas in meas_lst[0]:
         #     x_coord, y_coord = meas[0], meas[1]
-        #     print(f"X, Y {x_coord}, {y_coord}")
+        #     # print(f"X, Y {x_coord}, {y_coord}")
         #     ber = Bernoulli(w=1.0, r=1.0, mu = [x_coord, np.random.uniform(0, 5), y_coord, np.random.uniform(0, 5)], cov=np.eye(4)*2)
         #     hyp.mb_lst.append(ber)
 
         # for clut in clut_lst[0]:
         #     x_coord, y_coord = clut[0], clut[1]
-        #     print(f"X, Y {x_coord}, {y_coord}")
+        #     # print(f"X, Y {x_coord}, {y_coord}")
         #     ber = Bernoulli(w=1.0, r=1.0, mu = [x_coord, np.random.uniform(0, 5), y_coord, np.random.uniform(0, 5)], cov=np.eye(4)*2)
         #     hyp.mb_lst.append(ber)
 
@@ -241,6 +257,7 @@ class MBM:
         # b. Existence probability
         # c. proabability value
 
+        print("******************************************************************")
         print(f"[before prediction] Len of hyp list {len(self.glob_hyp_lst)}")
         for hyp in self.glob_hyp_lst: # each hyp is of GlobalHypothesis type
             for ber in hyp.mb_lst:
@@ -253,25 +270,18 @@ class MBM:
                 ber.state.predict()
 
         print(f"[After prediction] Len of hyp list {len(self.glob_hyp_lst)}")
+        print("******************************************************************")
 
         """TODO : Add poisson birth components"""
 
     def update_mbm(self, z = None, p_D = 0.9, gating_threshold = 20):
         
-        # in the update step, we branch into the case of 
-        # a. mis-detection hypothesis
-        # b. update with the current measurement
         print(f"[Update] Incoming observations : {len(z)}")
-        glob_hyp_lst = []
 
         for h_idx, hyp in enumerate(self.glob_hyp_lst): # hyp is of type GlobalHypothesis()
             # for each of the bernoulli in the current hypthesis, 
             # create a misdetection hyp + m_k measurement updates & add them to the mb_lst
             print(f"{h_idx} th Global hypothesis has got {len(hyp.mb_lst)} elements")
-            # curr_ber_hyps = GlobalHypothesis()
-
-            # misdetection_hyp_ber_lst = []
-            # detection_hyp_ber_lst = []
 
             for ber in hyp.mb_lst:
                 ## for each of the existing bernoulli's form a new misdetection hyp.
@@ -291,7 +301,7 @@ class MBM:
 
                     ## check the ellipsiodal gating for the current measurement
                     if ((z_arr-x_bar).T @ S_inv @ (z_arr-x_bar) < gating_threshold):
-                        print("Gating passed for the measuremet\n")
+                        # print("Gating passed for the measuremet\n")
                         # follow this steps in the same sequence
                         obs_new_ber.w = (obs_new_ber.w * obs_new_ber.r * p_D * Gaussian_pdf(x=z_arr, mu=x_bar, cov=innov_covar))/(10/2500)
                     else:
@@ -306,28 +316,26 @@ class MBM:
                     obs_new_ber.state.P = obs_new_ber.state.P - (obs_new_ber.state.P @ obs_new_ber.state.H.T @ S_inv @ obs_new_ber.state.H @ obs_new_ber.state.P)
                     obs_new_ber.state.update_bool = True
 
+                    obs_new_ber.meas_used = z_arr.copy()
+
                     hyp.child_hyp_lst.append(obs_new_ber) # store the updated bernoulli
                 
-            # hyp.child_hyp_lst = detection_hyp_ber_lst + misdetection_hyp_ber_lst
-
-                # print(f"[{h_idx}--{ber.id} Update] Number of mis-detection hypotheses formed : {len(misdetection_hyp_ber_lst)}")
-                # print(f"[{h_idx}--{ber.id} Update] Number of detection hypotheses formed : {len(detection_hyp_ber_lst)}")
             print(f"[{h_idx} Update] Number of child hypotheses formed : {len(hyp.child_hyp_lst)}")
 
-        # Go through previous hypotheses and do cost_matrix + Murty's algo
+        # Go through previous hypotheses and do cost_matrix + Murty's algo        
+        new_glob_hyp_lst = [] # mathcal(A)
         
-        new_glob_hyp_lst = []
-        # for each hypothesis, using it's child hypothesis generted create a cost mat
-        for idx, hyp in enumerate(self.glob_hyp_lst):
-            
+        # for each hypothesis, using it's child hypothesis generted create a cost mat and filtered child hypotheses
+        print("New global hypotheses list size : ", len(new_glob_hyp_lst))
+        for h_idx, hyp in enumerate(self.glob_hyp_lst):
+            # each hyp here is a belongs to mathcal(A)
             cost_map = {}
-            predicted_hyp_wt = 1.
+            predicted_hyp_wt = 1.   # W^a_k|(k-1)
 
-            # W^a_k|(k-1)
             for ber in hyp.mb_lst:
                 predicted_hyp_wt = predicted_hyp_wt*ber.w
 
-            print(f"Hyp--{idx} weight of the hypotheses : {predicted_hyp_wt}, num bers present : {len(hyp.mb_lst)}")
+            print(f"Hyp--{h_idx} weight of the hypotheses : {predicted_hyp_wt}")
             # print(f"child hyp lst id's {[ber.id for ber in hyp.child_hyp_lst]}")
 
             for ber in hyp.child_hyp_lst:
@@ -338,24 +346,20 @@ class MBM:
                 cost_map[ber.id].append(ber.w)
 
             cost_mat_arr = np.array(list(cost_map.values()))
-
-            # for key in cost_map:
-            #     print("key : ", key, " , ", len(cost_map[key]))
-            #     cost_map[key] = cost_map[key]/cost_map[key][0]
-            #     # remove the first element as it a normalizing factor, corresponding to the mis-detection
-            #     cost_map[key] = -np.log(cost_map[key][1:])
-            #     print(cost_map[key])
-
             cost_mat_arr = cost_mat_arr/cost_mat_arr[:, 0].reshape(-1, 1)
-            cost_mat_arr = -np.log(cost_mat_arr[:, 1:])
+
+            num_cols_pre_concat = cost_mat_arr.shape[1] # append the number of zeros of shape (tracks X tracks-1)
+
+            curr_track_nums = len(hyp.mb_lst)
+            zeros_arr = np.zeros((curr_track_nums, curr_track_nums-1))
+            cost_mat_arr = np.concatenate((cost_mat_arr, zeros_arr), axis=1)
+
+            cost_mat_arr = -np.log(cost_mat_arr) # keep the likelihood ratio of the mis-detection as well, it will become zero
 
             # if the numbe of rows > numb of cols then the algo fails
+            print("Len of child hypo list in for this parent : ", len(hyp.child_hyp_lst))
             print("cost matrix : \n", cost_mat_arr.shape)
 
-            N_h = 20
-            print(f"New hypothesis to draw : {math.ceil(N_h*predicted_hyp_wt)}")
-            print("starting murty\n")
-            
             mgen = Murty(cost_mat_arr)
 
             print("Current ber iD's : ", cost_map.keys())
@@ -363,92 +367,121 @@ class MBM:
             num_cols = cost_mat_arr.shape[1]
             print("Num tracks, Num measurments : ", num_rows, " , ", num_cols)
 
+            N_h = 20
+            print("starting murty\n")
+            print(f"New hypothesis to draw : {math.ceil(N_h*predicted_hyp_wt)}, predicted hyp wt: {predicted_hyp_wt}")
+            new_possible_hyp_lst = []
+            new_possible_hyp = []  # store the new hypothesis bers
             for i in range(math.ceil(N_h*predicted_hyp_wt)):  
-                new_global_hyp = []  # sotre the new hypothesis bers
+                new_possible_hyp.clear()
                 # print("before draw")
-                ok, cost, sol = mgen.draw()
+                ok, cost, sol = mgen.draw() # num of cols >= num of rows, else it will break
                 # print("After draw")
-                # print(cost, " , ", sol)
+                print(ok, " , ", cost, " , ", sol)
+
+                if not ok:
+                    print("Break")
+                    break
                 # for the child hyp columnn soluton, the actual idx in the chils_gyp_list is added with +1 to 
                 # take care of mis-detection single target hyp i.e, child_hyp_lst = mis_detection_hyp + measuremetn_hyp
                
                 # sol is np array, you can safely add +1, it will braodcast
-                sol += 1
+                # sol += curr_track_nums
 
-                # pick the elements from the currnet hyp.child_hyp_lst
+                # pick the elements from the current hyp.child_hyp_lst and store the appropriate ones to the next stage
                 for idx, sol_idx in enumerate(sol):
-                    corrected_idx = (idx*(num_cols+1)) + sol_idx
+                    corrected_idx = (idx*(num_cols_pre_concat)) + sol_idx
                     # print("corrected idx: ", corrected_idx)
-                    new_global_hyp.append(copy.deepcopy(hyp.child_hyp_lst[corrected_idx]))
+                    new_possible_hyp.append(copy.deepcopy(hyp.child_hyp_lst[corrected_idx]))
                     
                 # check for the id's in the new_glob_hyp
-                
                 # print(f"new glob hyp ID : {[ber.id for ber in new_global_hyp]}")
                 
-                new_glob_hyp_lst.append(new_global_hyp)
+                # new_glob_hyp_lst.append(new_global_hyp)
+            
+                # store all the possible feasible associations for each track that the murty suggests
+                hyp.filtered_child_hyp_lst.append(new_possible_hyp.copy())
+            print(f"Hyp--{h_idx} child hypothesis list size: {len(hyp.child_hyp_lst)}")
+            print(f"Hyp--{h_idx} Filtered child hypothesis list size: {len(hyp.filtered_child_hyp_lst)}")
 
-                if not ok:
-                    break
-            
-            print("New global hyp created : ", len(new_glob_hyp_lst))
-            
+        # exit(0)
+
+        incoming_meas = np.asarray(z)
+        # from this set of feasible associations pick the best one and mark it as an MAP 
+        for h_idx, hyp in enumerate(self.glob_hyp_lst):
             new_glob_hyp_wt_vec = []
             # print([len(hyp) for hyp in new_glob_hyp_lst])
-            for hyp in new_glob_hyp_lst:
-                wt = 1.
-                for ber in hyp:
-                    wt  *= ber.w
-                # print("hypothesis wt : ", wt)
-                new_glob_hyp_wt_vec.append(wt)
 
-            # print(new_glob_hyp_wt_vec, np.argmax(new_glob_hyp_wt_vec))
-            # filter the hpothesis that has got the highest weightae - MAP
-            MAP_hyp = new_glob_hyp_lst[np.argmax(new_glob_hyp_wt_vec)]
-            MAP_hyp_pruned = []
-            for ber in MAP_hyp:
-                if ber.r > 0.5:
-                    MAP_hyp_pruned.append(ber)
+            print(f"Hyp--{h_idx} number of filtered child hyp before pruning: {len(hyp.filtered_child_hyp_lst)}")
+            if(len(hyp.filtered_child_hyp_lst) != 0):
+                # print("MUNIIIIIIIIIIIIii")
+                for child_hyp in hyp.filtered_child_hyp_lst:
+                    # print("child hyp : ", child_hyp)
+                    wt = 1.
+                    for ber in child_hyp:
+                        # print(ber.w)
+                        wt  *= ber.w
+                    # print("hypothesis wt : ", wt)
+                    new_glob_hyp_wt_vec.append(wt)
 
-            new_glob_hyp_lst = MAP_hyp_pruned
+                # filter the hpothesis that has got the highest weightae - MAP
+                MAP_hyp = hyp.filtered_child_hyp_lst[np.argmax(new_glob_hyp_wt_vec)] # pick only one hypothesis from the filtered_child_hyps
+                # print("GLOABL MAP : ", MAP_hyp)
+                MAP_hyp_bers_pruned = []
+                for ber in MAP_hyp:
+                    print("[MAP] ber check: ", ber)
+                    if ber.r >= 0.2:
+                        MAP_hyp_bers_pruned.append(ber)
+                        # print("Measurment used : ", ber.meas_used )
+                        # remove the measrument that has been used to update
+                        mask = ~np.all(incoming_meas == ber.meas_used, axis=1)
+                        incoming_meas = incoming_meas[mask]
+
+                hyp.MAP_hyp = MAP_hyp
+                hyp.MAP_hyp_bers_pruned = copy.deepcopy(MAP_hyp_bers_pruned)
+            
+            # if you forward propofate the mis-detction hypothesis if MAP is empty, then this will get forward propagated forever, 
+            # instead, say that the both of the tracklets lost, and forward propagagte the current measuement and mark it as misdetection hypothesis
+            
+            # if all the hypotheses are pruned due to the miss-detection, keep the predicted hypotehsis
+            # if(len(MAP_hyp_bers_pruned) == 0):
+            #     print("Pruned all the elements, hence adding the mis detection hypothesis ones here")
+            #     for ber in hyp.mb_lst:
+            #         ## for each of the existing bernoulli's form a new misdetection hyp.
+            #         new_ber = copy.deepcopy(ber)
+            #         new_ber.w *= (1 - new_ber.r + new_ber.r * (1-p_D))
+            #         new_ber.r = ( new_ber.r * (1-p_D) ) / (1 - new_ber.r + new_ber.r * (1-p_D))
+            #         hyp.MAP_hyp_bers_pruned.append(copy.deepcopy(new_ber))
+
+        
         # remove the prev hyp
         glob_hyp_lst_cpy = copy.deepcopy(self.glob_hyp_lst)
         self.glob_hyp_lst.clear()
         # add the newly generated hypothesis
-        print(len(new_glob_hyp_lst), " , " , len(self.glob_hyp_lst))
-        
-        # if all the hypotheses are pruned due to the miss-detection, keep the predicted hypotehsis
+
+        # print("MUNIIIIIIIIIIIIIIIIIIIIIIIII")
         glob_hyp = GlobalHypothesis()
+        print(len(glob_hyp_lst_cpy), glob_hyp_lst_cpy)
+        for idx, hyp in enumerate(glob_hyp_lst_cpy):
+            for ber in hyp.MAP_hyp_bers_pruned:
+                print("Bers present at the end : ", ber.id)
+                glob_hyp.mb_lst.append(copy.deepcopy(ber))
 
-        if len(new_glob_hyp_lst) == 0:
-            print("Pruned all the elements, hence adding the mis detection hypothesis ones here")
-            for h_idx, hyp in enumerate(glob_hyp_lst_cpy):
-                print("adding\n\n")
-                print(len(hyp.mb_lst))
-                for ber in hyp.mb_lst:
-                    ## for each of the existing bernoulli's form a new misdetection hyp.
-                    new_ber = copy.deepcopy(ber)
-                    new_ber.w *= (1 - new_ber.r + new_ber.r * (1-p_D))
-                    new_ber.r = ( new_ber.r * (1-p_D) ) / (1 - new_ber.r + new_ber.r * (1-p_D))
-                    glob_hyp.mb_lst.append(copy.deepcopy(new_ber))
-        else:
-            for bers_in_hyp in new_glob_hyp_lst:
-                glob_hyp.mb_lst.append(bers_in_hyp)
+        # exit(0)
 
-        self.glob_hyp_lst.append(glob_hyp)
+        # add the missed measurments as mis-detection bers in the mb_lst
+        # for meas in incoming_meas.tolist():
+        #     # print("Measrument updated: ", meas)
+        #     x_coord, y_coord = meas[0], meas[1]
+        #     ber = Bernoulli(w=1-P_D, r=1.0, mu = [x_coord, np.random.uniform(0, 5), y_coord, np.random.uniform(0, 5)], cov=np.eye(4)*2)
+        #     ber.state.predict()
+        #     ber.w *= (1 - ber.r + ber.r * (1-p_D))
+        #     ber.r = ( ber.r * (1-p_D) ) / (1 - ber.r + ber.r * (1-p_D))
+        #     glob_hyp.mb_lst.append(ber)
         
-        """
-        TODO:
-        use the measurement gating
-        find the union of the filtered measuremnets, then build a cost map out of it
-        """
-        # ok = True
+        # exit(0)
+        self.glob_hyp_lst.append(glob_hyp)
 
-        # while ok:
-        #     ok, cost, sol = mgen.draw()
-
-        #     print(ok)
-        #     print(cost)
-        #     print(sol)
 
     def plot_tracks(self, gt_tracks = None):
 
@@ -531,9 +564,13 @@ for i, (meas, clut) in enumerate(zip(meas_lst, clut_lst)):
     # test.plot_tracks()
     observations = meas + clut # extend the two lists
 
-    # pass the observations to the update step
+    # if(i>1):
+        # pass the observations to the update step
     test.update_mbm(z=observations)
+    
     test.plot_tracks(gt_tracks=[traj_lst, meas_lst, clut_lst])
+    
+    # if(i==3):
     # exit(0)
 
 """
